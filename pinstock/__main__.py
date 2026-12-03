@@ -1,12 +1,14 @@
 """python -m pinstock 진입점."""
 
 import sys
+from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
+from .core import single_instance
 from .core.autostart import reconcile_autostart
 from .core.restart import pop_wait_pid_arg, wait_for_exit
-from .core.storage import migrate_legacy_config
+from .core.storage import CONFIG_FILE, migrate_legacy_config
 
 
 def main():
@@ -15,6 +17,16 @@ def main():
     wait_pid = pop_wait_pid_arg(sys.argv)
     if wait_pid is not None and not wait_for_exit(wait_pid):
         print(f"[restart] 이전 Pinstock(pid={wait_pid})이 끝나지 않아 재시작을 취소합니다")
+        return
+
+    # 이미 떠 있으면 끝낸다 — 두 벌이 뜨면 둘 다 stocks.json 을 저장해 서로 덮어쓴다.
+    # 설정을 건드리기 전, 그리고 재시작 대기 *뒤* 여야 한다(앞이면 옛 프로세스의
+    # 잠금에 막힌다).
+    lock_dir = Path(CONFIG_FILE).parent
+    if not single_instance.acquire(lock_dir):
+        pid = single_instance.holder_pid(lock_dir)
+        holder = f"(pid={pid})" if pid else ""
+        print(f"[single-instance] Pinstock{holder}이 이미 실행 중이라 종료합니다")
         return
 
     migrate_legacy_config()
