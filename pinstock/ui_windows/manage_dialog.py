@@ -1304,6 +1304,11 @@ class ManageStocksDialog(FramelessDialog):
         self._accounts_enabled: bool = len(self._accounts) > 1
         self._row_stock_indexes: list[int] = []
         self._check_boxes: list[QCheckBox] = []   # 행별 선택 체크박스 (여러 개 한 번에 삭제용)
+        # 헤더 클릭 정렬 상태 — 한 번에 한 컬럼만. None 이면 정렬 없음(저장된 순서 그대로).
+        # self._stocks 자체는 건드리지 않고 표에 보이는 순서만 바꾼다. 그래야 '정렬 없음'
+        # 으로 되돌릴 수 있고, 확인을 누를 때 get_stocks() 가 보이는 순서로 확정한다.
+        self._sort_col: int | None = None
+        self._sort_desc: bool = True
 
         self.setWindowTitle("종목 관리")
         self.setMinimumSize(740, 400)
@@ -1381,9 +1386,13 @@ class ManageStocksDialog(FramelessDialog):
         # 계좌가 1개면 컬럼 자체를 감춘다 (인덱스는 그대로 둬 코드가 흔들리지 않게)
         self.table.setColumnHidden(self.COL_ACCOUNT, not self._accounts_enabled)
 
-        # 헤더 클릭 자동 정렬은 사용하지 않음 (명시적 "정렬" 버튼으로 대체)
-        hdr.setSectionsClickable(False)
-        hdr.setSortIndicatorShown(False)
+        # 헤더 클릭 정렬: 종목명/수량/평가손익만. 내림차순 → 오름차순 → 정렬 없음 순환.
+        # Qt 내장 정렬(setSortingEnabled)은 셀 위젯(체크박스·콤보·토글)과 행↔종목 인덱스
+        # 매핑을 따라 옮기지 못하고 '정렬 없음' 상태도 없어서 직접 처리한다.
+        hdr.setSectionsClickable(True)
+        hdr.setHighlightSections(False)
+        hdr.setSortIndicatorShown(False)   # 화살표는 라벨 텍스트로 그린다 (스타일시트가 기본 화살표를 가림)
+        hdr.sectionClicked.connect(self._on_header_clicked)
 
         # 평단가/수량 인라인 편집 시 editor 폭을 키워서 입력값이 잘리지 않게.
         # 컬럼 번호를 직접 쓰면 컬럼이 하나 끼어들 때 조용히 엉뚱한 칸에 붙는다
@@ -1442,12 +1451,6 @@ class ManageStocksDialog(FramelessDialog):
 
         action_row.addStretch()
 
-        # 평가손익 내림차순 정렬 (명시적 버튼, 자동 정렬은 안 함)
-        self.sort_btn = QPushButton("📊  평가손익 정렬")
-        self.sort_btn.setProperty("flat", "true")
-        self.sort_btn.clicked.connect(self._sort_by_profit_desc)
-        action_row.addWidget(self.sort_btn)
-
         root.addLayout(action_row)
 
         # ── 확인 / 취소 ────────────────────────────────────────────────────
@@ -1490,8 +1493,10 @@ class ManageStocksDialog(FramelessDialog):
         """행 순서 드래그는 표가 전체 목록일 때만 허용한다. 걸러진 표에서 끌면
         화면에 없는 종목을 건너뛴 자리로 옮겨져 순서가 엉뚱해진다."""
         # 체크로 여러 종목을 고른 동안에도 잠근다 — 표를 다시 그리면 체크가 다 풀린다.
+        # 헤더 정렬 중에도 잠근다 — 정렬된 화면에서 끌어 놓은 자리는 저장 순서와 무관하다.
         filtered = (self._market_filter != "ALL"
                     or self._account_filter != ACCOUNT_FILTER_ALL
+                    or self._sort_col is not None
                     or self._checked_count() > 0)
         self.table.setDragEnabled(not filtered)
         self.table.setAcceptDrops(not filtered)
@@ -1555,7 +1560,8 @@ class ManageStocksDialog(FramelessDialog):
             self.table.setRowCount(0)
             self._row_stock_indexes = []
             self._check_boxes = []
-            for stock_idx, s in enumerate(self._stocks):
+            for stock_idx in self._display_order():
+                s = self._stocks[stock_idx]
                 if not self._matches_filter(s):
                     continue
                 row = self.table.rowCount()
@@ -1632,7 +1638,7 @@ class ManageStocksDialog(FramelessDialog):
         하나 이하면 원래대로: 체크한 한 개, 체크가 없으면 선택한 행이 대상이다."""
         count = self._checked_count()
         multi = count >= 2
-        for btn in (self.add_btn, self.edit_btn, self.sort_btn):
+        for btn in (self.add_btn, self.edit_btn):
             btn.setEnabled(not multi)
         self.del_btn.setEnabled(True)
         self._multi_hint.setText(f"{count}개 선택 — 삭제만 가능" if multi else "")
@@ -1916,14 +1922,53 @@ class ManageStocksDialog(FramelessDialog):
             item.setFont(f)
         self._suppress_change = False
 
-    # ── 평가손익 내림차순 정렬 (명시적 버튼) ─────────────────────────────
-    def _sort_by_profit_desc(self):
-        def key_for(s: dict):
-            avg = float(s.get("avg_price", 0))
-            metrics = stock_metrics(s, self._current_prices.get(s["code"], avg), self._usd_krw_rate)
-            return metrics["profit"]
-        self._stocks.sort(key=key_for, reverse=True)
-        self._rebuild_table()
+    # ── 헤더 클릭 정렬 (종목명 / 수량 / 평가손익) ─────────────────────────
+    SORTABLE_COLS = ("COL_NAME", "COL_QTY", "COL_PROFIT")
+
+    def _sortable_cols(self) -> tuple[int, ...]:
+        return tuple(getattr(self, n) for n in self.SORTABLE_COLS)
+
+    def _on_header_clicked(self, col: int):
+        if col not in self._sortable_cols():
+            return
+        # 여러 개 체크 중엔 막는다 — 표를 다시 그리면 체크가 전부 풀린다.
+        if self._checked_count() >= 2:
+            return
+        # 다른 컬럼 → 그 컬럼 내림차순부터. 같은 컬럼 → 내림차순 → 오름차순 → 정렬 없음.
+        if self._sort_col != col:
+            self._sort_col, self._sort_desc = col, True
+        elif self._sort_desc:
+            self._sort_desc = False
+        else:
+            self._sort_col = None
+        self._update_header_labels()
+        self._sync_drag_enabled()
+        # 선택해 둔 종목은 정렬 뒤에도 같은 종목에 남긴다 (행 번호가 아니라 종목 기준).
+        self._rebuild_table(select_row=self._stock_index_for_row(self.table.currentRow()))
+
+    def _update_header_labels(self):
+        for col in self._sortable_cols():
+            label = self.COLS[col]
+            if col == self._sort_col:
+                label += " ▼" if self._sort_desc else " ▲"
+            self.table.horizontalHeaderItem(col).setText(label)
+
+    def _sort_key(self, stock_idx: int):
+        s = self._stocks[stock_idx]
+        if self._sort_col == self.COL_NAME:
+            return str(s.get("name") or s["code"]).casefold()
+        if self._sort_col == self.COL_QTY:
+            return float(s.get("quantity", 0))
+        avg = float(s.get("avg_price", 0))
+        return stock_metrics(s, self._current_prices.get(s["code"], avg), self._usd_krw_rate)["profit"]
+
+    def _display_order(self) -> list[int]:
+        """표에 그릴 self._stocks 인덱스 순서. 정렬이 없으면 저장 순서 그대로.
+        sorted 는 reverse=True 여도 안정 정렬이라 값이 같으면 저장 순서를 유지한다."""
+        order = list(range(len(self._stocks)))
+        if self._sort_col is None:
+            return order
+        return sorted(order, key=self._sort_key, reverse=self._sort_desc)
 
     # ── 드래그 정렬 핸들러 ────────────────────────────────────────────────
     def _on_rows_moved(self, parent, start, end, dest_parent, dest_row):
@@ -2031,6 +2076,11 @@ class ManageStocksDialog(FramelessDialog):
         self._rebuild_table(select_row=next_sel)
 
     def get_stocks(self) -> list[dict]:
+        # 정렬한 채로 확인하면 보이는 순서를 저장 순서로 확정한다 (예전 '평가손익 정렬'
+        # 버튼처럼 위젯 순서를 손익순으로 맞추는 용도를 그대로 살린다).
+        if self._sort_col is not None:
+            self._stocks[:] = [self._stocks[i] for i in self._display_order()]
+            self._sort_col = None
         return self._stocks
 
 
