@@ -577,11 +577,17 @@ class SparklineWidget(QWidget):
 
     # ── 하단 날짜 보조축 — 표시 구간을 4등분해 대략적 날짜(M/D)를 찍는다 ────────────
     @staticmethod
-    def _fmt_axis_date(s: str) -> str:
-        """'YYYYMMDD' 또는 'YYYY-MM-DD' → 'M/D'. 파싱 불가하면 빈 문자열."""
+    def _fmt_axis_date(s: str, this_year: int | None = None) -> str:
+        """'YYYYMMDD' 또는 'YYYY-MM-DD' → 올해면 'M/D', 다른 해면 'YYYY/M/D'.
+        5년 이력을 스크롤하면 같은 'M/D' 가 여러 해에 걸쳐 나오므로 올해가 아니면 연도를 붙인다.
+        파싱 불가하면 빈 문자열."""
         digits = (s or "").replace("-", "").strip()
         if len(digits) >= 8 and digits[:8].isdigit():
-            return f"{int(digits[4:6])}/{int(digits[6:8])}"
+            md = f"{int(digits[4:6])}/{int(digits[6:8])}"
+            year = int(digits[:4])
+            if year == (this_year if this_year is not None else datetime.now().year):
+                return md
+            return f"{year}/{md}"
         return ""
 
     def _draw_date_axis(self, painter, shown, left, top, w, h, slot):
@@ -623,7 +629,7 @@ class SparklineWidget(QWidget):
             ("고", c["high"],  C['red']),
             ("저", c["low"],   C['blue']),
         ]
-        date_label = self._fmt_axis_date(c.get("date", ""))   # 'M/D' (하단 날짜축과 동일 형식)
+        date_label = self._fmt_axis_date(c.get("date", ""))   # 'M/D' 또는 'YYYY/M/D' (날짜축과 동일)
         font = QFont("Malgun Gothic", 8)
         font_b = QFont("Malgun Gothic", 8, QFont.Weight.Bold)
         painter.setFont(font)
