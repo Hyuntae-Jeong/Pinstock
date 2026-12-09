@@ -20,6 +20,33 @@ def is_fx(item: dict) -> bool:
     return str(item.get("type") or "").strip().lower() == "fx"
 
 
+# 미국 종목 이름 표시 방식 ("name" = 풀네임, "ticker" = 티커).
+# 앱 전체에 하나뿐인 화면 설정이라 위젯마다 들고 다니지 않고 여기 한 곳에 둔다.
+# 매니저가 설정을 불러오거나 토글할 때 set_us_name_mode 로 바꾸고, 각 위젯은 그린 뒤
+# refresh_name() 으로 다시 그린다. 저장된 item["name"] 은 건드리지 않는다
+# (시세 조회 때마다 API 이름으로 덮어써지므로 표시할 때만 바꿔야 한다).
+_us_name_mode = "name"
+
+
+def set_us_name_mode(mode: str) -> None:
+    global _us_name_mode
+    _us_name_mode = "ticker" if mode == "ticker" else "name"
+
+
+def get_us_name_mode() -> str:
+    return _us_name_mode
+
+
+def display_name(item: dict) -> str:
+    """화면에 보여줄 종목 이름. 티커 모드면 미국 종목만 코드(티커)로 바꾼다.
+    지수·환율은 코드가 '^GSPC' 같은 내부 기호라 티커 모드여도 이름을 그대로 쓴다."""
+    code = str(item.get("code") or "")
+    if (_us_name_mode == "ticker" and code and is_us_stock(item)
+            and not is_index(item) and not is_fx(item)):
+        return code.upper()
+    return item.get("name") or code
+
+
 def format_watch_price(item: dict, price: float) -> str:
     """관심종목 현재가 표시 포맷 (macOS 팝오버·Windows 위젯 공용).
     지수·환율은 소수 2자리, 해외 종목은 4자리, 국내 종목은 정수."""

@@ -14,7 +14,7 @@ from ..core.api import (
     fetch_watch_quote,
 )
 from ..core.watch_daily import get_watch_daily
-from ..core.portfolio import is_us_stock, format_watch_price, stock_metrics
+from ..core.portfolio import is_us_stock, format_watch_price, stock_metrics, display_name
 from .theme import C, TRAY_MENU_STYLE
 from .win_chrome import disable_win11_dwm_chrome
 from .chart_widget import SparklineWidget, ChartPopup, aggregate_candles
@@ -129,7 +129,7 @@ class StockWidget(QWidget):
         self._compact_height = self.COMPACT_H
 
         # 외부에서 통일 너비를 받지 않으면 종목명 기준 자체 계산
-        name = self.data.get("name", self.data["code"])
+        name = display_name(self.data)
         self.W = width if width else self.calc_width_for_name(name)
 
         # 종목 타입(국내/미국)에 따라 확장 높이 결정 — 첫 fetch 전에 펼쳐도 패널 높이가 맞도록
@@ -256,7 +256,7 @@ class StockWidget(QWidget):
         info.setSpacing(1)
 
         # 1행: 종목명
-        self.name_lbl = QLabel(self.data.get("name", self.data["code"]))
+        self.name_lbl = QLabel(display_name(self.data))
         self.name_lbl.setFont(QFont("Malgun Gothic",8, QFont.Weight.Bold))
         self.name_lbl.setStyleSheet(f"color: {C['subtext']};")
         info.addWidget(self.name_lbl)
@@ -415,7 +415,7 @@ class StockWidget(QWidget):
     def apply_price_result(self, result: dict):
         """받아온 시세를 화면에 반영. 폴러 자신도, 중계받는 위젯도 같은 경로를 탄다."""
         self.data["name"] = result["name"]
-        self.name_lbl.setText(result["name"])
+        self.name_lbl.setText(display_name(self.data))
         self.current_price = result["price"]
         self._prev_close = float(result["price"] - result["change_price"])
         self._apply_price(result)
@@ -464,6 +464,10 @@ class StockWidget(QWidget):
         self.us_return_basis = "usd" if basis == "usd" else "krw"
         if self.current_price:
             self._update_detail(self.current_price)
+
+    def refresh_name(self):
+        """미국 종목 이름 표시 방식(풀네임/티커)이 바뀐 뒤 이름 라벨을 다시 채운다."""
+        self.name_lbl.setText(display_name(self.data))
 
     def _fetch_chart(self):
         """sparkline 갱신 (60초 주기). 폴러 위젯에서만 호출된다."""
@@ -958,7 +962,7 @@ class CompactWatchRow(QWidget):
         # '종목명표시'가 켜져 있으면 차트 배경에 깔 종목명을 넘긴다(꺼져 있으면 빈 값).
         s = self._ma_settings or {}
         show_name = bool(s.get("show_name", True))
-        name = (self.data.get("name") or self.data.get("code", "")) if show_name else ""
+        name = display_name(self.data) if show_name else ""
         self._chart_popup.show_with(
             candles, self.sparkline.mapToGlobal(QPoint(0, 0)), self.sparkline.size(),
             ma_periods=self._active_ma_periods(),
@@ -989,7 +993,7 @@ class CompactWatchRow(QWidget):
         # 이름은 왼쪽에 두고, 남는 폭(아래 addStretch)을 이름과 가격 사이로 보내
         # 가격·등락률·일봉 차트를 오른쪽에 뭉쳐 붙인다. 폭이 모자라면(긴 이름)
         # 이름이 …로 줄고 hover 시 전체 표시.
-        self.name_lbl = ElidedLabel(self.data.get("name", self.data["code"]))
+        self.name_lbl = ElidedLabel(display_name(self.data))
         self.name_lbl.setFont(QFont("Malgun Gothic", 9))
         self.name_lbl.setStyleSheet(f"color: {C['subtext']};")
         hl.addWidget(self.name_lbl)
@@ -1024,9 +1028,12 @@ class CompactWatchRow(QWidget):
             self.sparkline.set_candles(aggregate_candles(candles, self._candle_unit()),
                                        display_count=self.MINI_CANDLES)
 
+    def refresh_name(self):
+        self.name_lbl.setTextFull(display_name(self.data))
+
     def _apply_price(self, result: dict):
         self.data["name"] = result["name"]
-        self.name_lbl.setTextFull(result["name"])
+        self.name_lbl.setTextFull(display_name(self.data))
         self.current_price = result["price"]
         price = result["price"]
         rate  = result["change_rate"]
@@ -1258,6 +1265,10 @@ class TagGroupWidget(QWidget):
             return
         self.W = new_w
         self._relayout()
+
+    def refresh_names(self):
+        for row in self.rows:
+            row.refresh_name()
 
     def set_appearance(self, title: str, color: str):
         """멤버는 그대로 둔 채 태그 이름/색만 갱신 — 재생성·재조회 없음."""

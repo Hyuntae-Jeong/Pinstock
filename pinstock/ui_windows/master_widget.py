@@ -8,6 +8,7 @@ from PyQt6.QtCore import Qt, QPoint, QRectF, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QIcon, QPixmap
 
 from ..core.storage import ACCOUNT_FILTER_ALL
+from ..core.portfolio import display_name
 from .theme import C
 from .win_chrome import disable_win11_dwm_chrome
 
@@ -781,7 +782,7 @@ class MasterWidget(QWidget):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(8)
 
-            name_lbl = QLabel(h["name"])
+            name_lbl = QLabel(display_name(h["stock"]) if h.get("stock") else h["name"])
             name_lbl.setStyleSheet(f"color: {C['text']}; font-size: 11px;")
             row.addWidget(name_lbl, 1)
 

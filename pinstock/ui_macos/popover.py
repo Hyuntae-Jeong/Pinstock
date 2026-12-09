@@ -15,7 +15,7 @@ from PyQt6.QtGui import QFont, QFontMetrics, QScreen
 
 from ..ui_windows.theme import C, TRAY_MENU_STYLE
 from ..ui_windows.chart_widget import SparklineWidget, ChartPopup, aggregate_candles
-from ..core.portfolio import is_us_stock, format_watch_price, stock_metrics
+from ..core.portfolio import is_us_stock, format_watch_price, stock_metrics, display_name
 from ..core.storage import ACCOUNT_FILTER_ALL, stock_in_account
 
 
@@ -131,7 +131,7 @@ class StockRow(QWidget):
         name_row.setContentsMargins(0, 0, 0, 0)
         name_row.setSpacing(5)
 
-        self.name_lbl = QLabel(self.data.get("name", self.data["code"]))
+        self.name_lbl = QLabel(display_name(self.data))
         self.name_lbl.setFont(QFont(_FONT_FAMILY, 12, QFont.Weight.Medium))
         self.name_lbl.setStyleSheet(f"color: {C['subtext']};")
         name_row.addWidget(self.name_lbl)
@@ -273,7 +273,7 @@ class StockRow(QWidget):
     # ── 데이터 적용 ───────────────────────────────────────────────────────
     def apply_price(self, result: dict):
         self.data["name"] = result["name"]
-        self.name_lbl.setText(result["name"])
+        self.name_lbl.setText(display_name(self.data))
         self.current_price = result["price"]
         self._prev_close = float(result["price"] - result["change_price"])
 
@@ -374,6 +374,10 @@ class StockRow(QWidget):
     def set_us_return_basis(self, basis: str):
         self.us_return_basis = "usd" if basis == "usd" else "krw"
         self._refresh_detail()
+
+    def refresh_name(self):
+        """미국 종목 이름 표시 방식(풀네임/티커)이 바뀐 뒤 이름 라벨을 다시 채운다."""
+        self.name_lbl.setText(display_name(self.data))
 
     def apply_minute(self, prices: list, open_price: float):
         self.sparkline.set_data(prices, open_price, self._prev_close)
@@ -775,7 +779,7 @@ class WatchRow(QWidget):
         s = self._ma_settings or {}
         # '종목명표시'가 켜져 있으면 확대 차트 배경에 깔 종목명을 넘긴다(꺼져 있으면 빈 값).
         show_name = bool(s.get("show_name", True))
-        name = (self.data.get("name") or self.data.get("code", "")) if show_name else ""
+        name = display_name(self.data) if show_name else ""
         self._chart_popup.show_with(
             candles, self.sparkline.mapToGlobal(QPoint(0, 0)), self.sparkline.size(),
             ma_periods=self._active_ma_periods(),
@@ -811,7 +815,7 @@ class WatchRow(QWidget):
         info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(1)
 
-        self.name_lbl = QLabel(self.data.get("name", self.data.get("code", "")))
+        self.name_lbl = QLabel(display_name(self.data))
         self.name_lbl.setFont(QFont(_FONT_FAMILY, 12, QFont.Weight.Medium))
         self.name_lbl.setStyleSheet(f"color: {C['subtext']};")
         info.addWidget(self.name_lbl)
@@ -834,9 +838,12 @@ class WatchRow(QWidget):
         self.sparkline = SparklineWidget(self)
         hl.addWidget(self.sparkline, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    def refresh_name(self):
+        self.name_lbl.setText(display_name(self.data))
+
     def apply_price(self, result: dict):
         self.data["name"] = result["name"]
-        self.name_lbl.setText(result["name"])
+        self.name_lbl.setText(display_name(self.data))
         self.current_price = result["price"]
         self._prev_close = float(result["price"] - result["change_price"])
         price = result["price"]
@@ -1868,6 +1875,10 @@ class Popover(QWidget):
         self._us_return_basis = "usd" if basis == "usd" else "krw"
         for row in self.rows.values():
             row.set_us_return_basis(self._us_return_basis)
+
+    def refresh_names(self):
+        for row in list(self.rows.values()) + list(self.watch_rows.values()):
+            row.refresh_name()
 
     def update_stock_minute(self, code: str, prices: list, open_price: float):
         self._minute_cache[code] = (prices, open_price)

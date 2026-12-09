@@ -77,7 +77,9 @@ from ..core import updater, stock_index
 from ..core.autostart import autostart_supported, is_autostart_enabled, set_autostart
 from ..core.restart import launch_relaunch
 from ..core.api import fetch_usd_krw_rate
-from ..core.portfolio import is_us_stock, portfolio_totals
+from ..core.portfolio import (
+    is_us_stock, portfolio_totals, display_name, get_us_name_mode, set_us_name_mode,
+)
 from ..core.reveal import reveal_in_file_manager
 from ..core.storage import (
     CONFIG_FILE, BACKUP_FILE,
@@ -267,6 +269,24 @@ class WidgetManager:
         self.us_basis_act.setText(self._us_basis_text())
         for w in self.widgets.values():
             w.set_us_return_basis(self.us_return_basis)
+        self._save_config()
+
+    # ── 미국 종목 이름 표시 방식 (풀네임 / 티커) ─────────────────────────────
+    def _us_name_text(self) -> str:
+        label = "티커" if get_us_name_mode() == "ticker" else "이름"
+        return f"🔤   미국 종목 표시: {label}"
+
+    def toggle_us_name_mode(self):
+        """미국 종목 이름을 풀네임 ↔ 티커로 전환. 보유 위젯·관심 행·마스터 목록에 바로 반영."""
+        set_us_name_mode("name" if get_us_name_mode() == "ticker" else "ticker")
+        self.us_name_act.setText(self._us_name_text())
+        for w in self.widgets.values():
+            w.refresh_name()
+        for g in self.watch_groups.values():
+            g.refresh_names()
+        # 이름 길이가 바뀌므로 통일 너비를 다시 맞추고(티커면 좁아짐) 마스터 목록도 다시 그린다
+        self._apply_uniform_width()
+        self._recompute_master()
         self._save_config()
 
     # ── 위치 초기화 ───────────────────────────────────────────────────────
@@ -512,8 +532,7 @@ class WidgetManager:
         """모든 종목명 중 가장 긴 이름 기준 통일 너비."""
         w = StockWidget.MIN_W
         for s in self.stocks:
-            name = s.get("name", s["code"])
-            w = max(w, StockWidget.calc_width_for_name(name))
+            w = max(w, StockWidget.calc_width_for_name(display_name(s)))
         return w
 
     def _apply_uniform_width(self):
@@ -661,6 +680,7 @@ class WidgetManager:
         self.toggle_act = QAction("🙈   숨기기", menu)
         self.master_toggle_act = QAction(self._master_toggle_text(), menu)
         self.us_basis_act = QAction(self._us_basis_text(), menu)
+        self.us_name_act = QAction(self._us_name_text(), menu)
         reset_act  = QAction("📐   위치 초기화", menu)
         watch_reset_act = QAction("📐   관심 위치 초기화", menu)
         gather_act = QAction("🎯   마스터 화면에 정렬", menu)
@@ -683,6 +703,7 @@ class WidgetManager:
         self.toggle_act.triggered.connect(self.toggle_visibility)
         self.master_toggle_act.triggered.connect(self.toggle_master_visibility)
         self.us_basis_act.triggered.connect(self.toggle_us_return_basis)
+        self.us_name_act.triggered.connect(self.toggle_us_name_mode)
         reset_act.triggered.connect(self.reset_positions)
         watch_reset_act.triggered.connect(self.reset_watch_positions)
         gather_act.triggered.connect(self.gather_to_master_screen)
@@ -722,6 +743,7 @@ class WidgetManager:
         settings_menu = menu.addMenu("⚙️   설정")
         settings_menu.setStyleSheet(TRAY_MENU_STYLE)
         settings_menu.addAction(self.us_basis_act)
+        settings_menu.addAction(self.us_name_act)
         settings_menu.addAction(export_act)
         settings_menu.addAction(import_act)
         if autostart_supported():
@@ -840,6 +862,7 @@ class WidgetManager:
             self.assets_hidden = bool(data.get("assets_hidden", False))
             self.watch_visible = bool(data.get("watch_visible", True))
             self.us_return_basis = "usd" if data.get("us_return_basis") == "usd" else "krw"
+            set_us_name_mode(data.get("us_name_mode", "name"))
             self.memo = normalize_memo(data.get("memo"))
             self.stock_memos = normalize_stock_memos(data.get("stock_memos"))
             try:
@@ -939,6 +962,7 @@ class WidgetManager:
             "assets_hidden": self.assets_hidden,
             "watch_visible": self.watch_visible,
             "us_return_basis": self.us_return_basis,
+            "us_name_mode": get_us_name_mode(),
             "popover_opacity": self.popover_opacity,
             "memo": self.memo,
             "stock_memos": self.stock_memos,

@@ -26,7 +26,9 @@ from ..core.watch_daily import get_watch_daily
 from ..ui_windows.chart_widget import PinController
 from ..core.autostart import autostart_supported, is_autostart_enabled, set_autostart
 from ..core.restart import launch_relaunch
-from ..core.portfolio import is_us_stock, portfolio_totals
+from ..core.portfolio import (
+    is_us_stock, portfolio_totals, get_us_name_mode, set_us_name_mode,
+)
 from ..core.reveal import reveal_in_file_manager
 from ..core.storage import (
     CONFIG_FILE, BACKUP_FILE,
@@ -363,6 +365,9 @@ class MacAppManager(QObject):
         self.tray_us_basis_action = menu.addAction(
             self._us_basis_text(), self.toggle_us_return_basis
         )
+        self.tray_us_name_action = menu.addAction(
+            self._us_name_text(), self.toggle_us_name_mode
+        )
         if autostart_supported():
             self.autostart_action = menu.addAction(
                 _checkmark_text(_LABEL_AUTOSTART, is_autostart_enabled()),
@@ -571,6 +576,18 @@ class MacAppManager(QObject):
         for win in self._all_windows():
             win.set_us_return_basis(self.us_return_basis)
         self.tray_us_basis_action.setText(self._us_basis_text())
+        self._save_config()
+
+    def _us_name_text(self) -> str:
+        label = "티커" if get_us_name_mode() == "ticker" else "이름"
+        return f"미국 종목 표시: {label}"
+
+    def toggle_us_name_mode(self):
+        """미국 종목 이름을 풀네임 ↔ 티커로 전환. 팝오버·분리 창의 행에 바로 반영."""
+        set_us_name_mode("name" if get_us_name_mode() == "ticker" else "ticker")
+        for win in self._all_windows():
+            win.refresh_names()
+        self.tray_us_name_action.setText(self._us_name_text())
         self._save_config()
 
     def toggle_autostart(self):
@@ -926,6 +943,7 @@ class MacAppManager(QObject):
                     self.master_pos = None
             self.assets_hidden = bool(data.get("assets_hidden", False))
             self.us_return_basis = "usd" if data.get("us_return_basis") == "usd" else "krw"
+            set_us_name_mode(data.get("us_name_mode", "name"))
             self.memo = normalize_memo(data.get("memo"))
             self.stock_memos = normalize_stock_memos(data.get("stock_memos"))
             try:
@@ -1085,6 +1103,7 @@ class MacAppManager(QObject):
             },
             "assets_hidden": self.assets_hidden,
             "us_return_basis": self.us_return_basis,
+            "us_name_mode": get_us_name_mode(),
             "popover_opacity": self.popover_opacity,
             "popover_height": self.popover_height,
             "popover_offset": self.popover_offset,
