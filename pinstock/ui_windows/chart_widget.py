@@ -9,6 +9,7 @@ from PyQt6.QtGui import (QPainter, QColor, QBrush, QPainterPath, QPen, QFont, QF
 
 from .theme import C, MA_COLORS
 from .win_chrome import disable_win11_dwm_chrome
+from ..core.portfolio import display_name
 
 
 # ─── 일봉 → 주봉/월봉 집계 ────────────────────────────────────────────────────
@@ -886,6 +887,19 @@ class PinController:
             self._pinned = row
             row.show_chart_popup(pinned=True)
 
+    def pin(self, row):
+        """메뉴 등에서 이 행을 곧바로 고정한다. on_click 과 달리 이미 고정된 행이면
+        해제하지 않고 다시 그린다(최신 데이터·기본 주기로)."""
+        if not self._alive(self._pinned):
+            self._pinned = None
+        if self._pinned is not None and self._pinned is not row:
+            self._pinned.hide_chart_popup()
+        if self._alive(self._hover) and self._hover is not row:
+            self._hover.hide_chart_popup()
+        self._hover = None
+        self._pinned = row
+        row.show_chart_popup(pinned=True)
+
     def on_close(self, row):
         if self._pinned is row:                      # ✕ — 그 행이 고정 중일 때만
             self._unpin()
@@ -908,3 +922,126 @@ class PinController:
             self._pinned = None
         if self._hover is row:
             self._hover = None
+
+
+class DailyChartPopupHost:
+    """일봉 확대 팝업(고정/hover)을 띄우는 위젯용 믹스인 — 관심종목 행·보유종목 위젯 공용.
+
+    PinController 가 요구하는 show_chart_popup / hide_chart_popup 을 구현한다.
+    사용하는 쪽은 __init__ 에서 _init_chart_popup_host() 를 부르고 아래 훅을 정한다.
+    - _popup_chart_size() -> (w, h): 확대 차트 크기
+    - _popup_anchor() -> QWidget: 팝업을 이 위젯 위(공간 없으면 아래)에 띄운다
+    - _popup_fallback_candles() -> list: 원본 일봉(_raw_daily)이 없을 때 쓸 캔들
+    """
+
+    POPUP_BASE_MONTHS = 3        # 일봉 뷰포트 기간(이 기간이 팝업 폭에 들어간다)
+    TRADING_DAYS_PER_MONTH = 21  # 1개월 ≈ 21 거래일 (표시 캔들 수 환산)
+    POPUP_WEEK_BARS = 40         # 확대 팝업 주봉 표시 개수(고정)
+    POPUP_MONTH_BARS = 24        # 확대 팝업 월봉 표시 개수(고정)
+
+    def _init_chart_popup_host(self, ma_settings: dict | None = None, pin_controller=None):
+        self._chart_popup: ChartPopup | None = None
+        self._pin = pin_controller            # 확대 팝업 고정/hover 조율자 (공유, 매니저가 주입)
+        self._raw_daily: list[dict] = []      # 집계 전 일봉 — 팝업에서 봉주기를 바꿀 때 다시 집계
+        self._popup_unit: str | None = None   # 고정 팝업에서 D/W/M 로 임시 변경한 주기 (None=기본)
+        # 확대 팝업 표시 설정(이동평균선·종목명·기간·축) — 매니저가 넘긴 공유 dict 참조(제자리 갱신).
+        self._ma_settings = ma_settings if ma_settings is not None else {
+            "ma5": True, "ma20": True, "ma60": True, "show_name": True, "popup_months": 3,
+            "axis_date": False, "axis_price": False,
+        }
+
+    # ── 훅 (사용하는 쪽에서 재정의) ─────────────────────────────────────────
+    def _popup_chart_size(self) -> tuple[int, int]:
+        raise NotImplementedError
+
+    def _popup_anchor(self):
+        raise NotImplementedError
+
+    def _popup_fallback_candles(self) -> list:
+        return []
+
+    # ── 설정 해석 ───────────────────────────────────────────────────────────
+    def _active_ma_periods(self) -> tuple:
+        """관리창 체크 상태에 따라 표시할 이동평균 기간들 (예: (5, 20, 60))."""
+        s = self._ma_settings or {}
+        return tuple(p for p, key in ((5, "ma5"), (20, "ma20"), (60, "ma60")) if s.get(key, True))
+
+    def _popup_months(self) -> int:
+        """일봉 확대 차트 조회 기간(3개월~5년). 관리창 값(공유 dict)을 따른다."""
+        s = self._ma_settings or {}
+        return max(3, min(60, int(s.get("popup_months", self.POPUP_BASE_MONTHS) or self.POPUP_BASE_MONTHS)))
+
+    def _candle_unit(self) -> str:
+        """봉주기 설정(day/week/month). 잘못된 값이면 day."""
+        u = (self._ma_settings or {}).get("candle_unit", "day")
+        return u if u in ("day", "week", "month") else "day"
+
+    # ── 팝업 표시 (PinController 인터페이스) ────────────────────────────────
+    def show_chart_popup(self, pinned: bool = False):
+        # 새로 열리거나 고정/hover 가 바뀔 때마다 기본 주기에서 시작한다
+        self._popup_unit = None
+        self._render_chart_popup(pinned)
+
+    def hide_chart_popup(self):
+        self._popup_unit = None   # 닫히면 임시 주기 해제 — 다시 열면 기본 주기
+        if self._chart_popup is not None:
+            self._chart_popup.hide()
+
+    def _on_popup_unit_cycle(self):
+        """고정 팝업의 D/W/M 라벨 클릭 → 다음 주기로 다시 그린다 (이 팝업에만 임시 적용).
+        show_with → set_candles 가 줌·스크롤도 기본으로 되돌린다."""
+        cur = self._popup_unit or self._candle_unit()
+        self._popup_unit = {"day": "week", "week": "month", "month": "day"}[cur]
+        self._render_chart_popup(pinned=True)
+
+    def _on_popup_close(self):
+        # 고정 팝업 ✕ / Esc → 컨트롤러에 해제 요청 (→ hover 재개)
+        if self._pin is not None:
+            self._pin.on_close(self)
+        else:
+            self.hide_chart_popup()
+
+    def _render_chart_popup(self, pinned: bool):
+        unit = self._popup_unit or self._candle_unit()
+        # 보관해 둔 일봉을 해당 주기로 집계 — 새 네트워크 호출은 하지 않는다
+        if self._raw_daily:
+            candles = aggregate_candles(self._raw_daily, unit)
+        else:
+            candles = self._popup_fallback_candles()
+        if not candles:
+            return
+        chart_w, chart_h = self._popup_chart_size()
+        # 팝업 폭은 고정. 처음 보이는 봉 수(뷰포트) 밖의 구간은 드래그/휠로 스크롤·줌한다.
+        if unit == "day":
+            # 일봉: 뷰포트 3개월 + 관리창 '기간'(3개월~5년)까지 스크롤.
+            display_count = self.POPUP_BASE_MONTHS * self.TRADING_DAYS_PER_MONTH
+            scroll_limit = max(0, self._popup_months() * self.TRADING_DAYS_PER_MONTH - display_count)
+        else:
+            # 주/월봉: 고정 개수 뷰포트 + 받아 둔 이력(5년) 전체를 스크롤.
+            display_count = self.POPUP_WEEK_BARS if unit == "week" else self.POPUP_MONTH_BARS
+            scroll_limit = max(0, len(candles) - display_count)
+        # 폭이 다르거나 고정/hover 모드(입력 수신 여부)가 바뀌면 새로 만든다.
+        if (self._chart_popup is None or self._chart_popup.chart.W != chart_w
+                or self._chart_popup.interactive != pinned):
+            if self._chart_popup is not None:
+                self._chart_popup.hide()
+                self._chart_popup.deleteLater()
+            self._chart_popup = ChartPopup(chart_w, chart_h, parent=self, interactive=pinned)
+            if pinned:
+                self._chart_popup.close_requested.connect(self._on_popup_close)
+                self._chart_popup.unit_cycle_requested.connect(self._on_popup_unit_cycle)
+        s = self._ma_settings or {}
+        # '종목명표시'가 켜져 있으면 확대 차트 배경에 깔 종목명을 넘긴다(꺼져 있으면 빈 값).
+        name = display_name(self.data) if bool(s.get("show_name", True)) else ""
+        anchor = self._popup_anchor()
+        self._chart_popup.show_with(
+            candles, anchor.mapToGlobal(QPoint(0, 0)), anchor.size(),
+            ma_periods=self._active_ma_periods(),
+            display_count=display_count,
+            name=name,
+            show_date_axis=bool(s.get("axis_date", False)),
+            show_price_axis=bool(s.get("axis_price", False)),
+            show_volume=bool(s.get("show_volume", False)),
+            candle_unit=unit,
+            scroll_limit=scroll_limit,
+        )

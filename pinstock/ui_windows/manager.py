@@ -1246,6 +1246,8 @@ class WidgetManager:
         w.set_account_color(self._account_bar_color(stock))
         w.set_usd_krw_rate(self.usd_krw_rate)
         w.set_us_return_basis(self.us_return_basis)
+        # 우클릭 '차트 보기' — 관심종목 확대 차트 설정·고정 조율자를 함께 쓴다
+        w.set_chart_context(self.watch_ma, self.watch_pin_controller)
 
         pos = stock.get("pos", [def_x, def_y])
         w.move(pos[0], pos[1])

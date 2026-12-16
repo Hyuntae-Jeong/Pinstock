@@ -14,7 +14,9 @@ from PyQt6.QtCore import Qt, QPoint, QTimer, QEvent, pyqtSignal
 from PyQt6.QtGui import QFont, QFontMetrics, QScreen
 
 from ..ui_windows.theme import C, TRAY_MENU_STYLE
-from ..ui_windows.chart_widget import SparklineWidget, ChartPopup, aggregate_candles
+from ..ui_windows.chart_widget import SparklineWidget, ChartPopup, aggregate_candles, DailyChartPopupHost
+from ..core.watch_daily import get_watch_daily
+from ..ui_common.confirm import notify
 from ..core.portfolio import is_us_stock, format_watch_price, stock_metrics, display_name
 from ..core.storage import ACCOUNT_FILTER_ALL, stock_in_account
 
@@ -60,7 +62,7 @@ def format_quantity(value) -> str:
 
 
 # ─── 종목 한 행 ────────────────────────────────────────────────────────────
-class StockRow(QWidget):
+class StockRow(DailyChartPopupHost, QWidget):
     """팝오버 안의 한 종목 행.
     - 좌클릭: 확장 (평단/수량/투자/평가/손익/수익률)
     - 우클릭: 수정/삭제 메뉴
@@ -94,6 +96,9 @@ class StockRow(QWidget):
         self._prev_close: float = 0.0
         self.assets_hidden: bool = False
         self._compact_height = self.COMPACT_H
+        # 우클릭 '차트 보기' → 관심종목과 같은 일봉 확대 차트. 설정·고정 조율자는
+        # 팝오버가 set_chart_context 로 관심종목 것을 넣어 준다.
+        self._init_chart_popup_host()
         self.setFixedHeight(self.COMPACT_H)
         self._build_ui()
 
@@ -375,6 +380,34 @@ class StockRow(QWidget):
         self.us_return_basis = "usd" if basis == "usd" else "krw"
         self._refresh_detail()
 
+    # ── 우클릭 '차트 보기' — 관심종목과 같은 일봉 확대 차트 ─────────────────
+    def set_chart_context(self, ma_settings: dict, pin_controller):
+        self._ma_settings = ma_settings
+        self._pin = pin_controller
+
+    def _popup_chart_size(self) -> tuple[int, int]:
+        return WatchRow.POPUP_W, WatchRow.POPUP_H
+
+    def _popup_anchor(self):
+        return self.compact
+
+    def open_chart(self):
+        """일봉 이력을 받아(캐시 있으면 최근 구간만) 확대 차트를 고정 상태로 띄운다."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            daily = get_watch_daily(self.data)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if daily:
+            self._raw_daily = daily
+        if not self._raw_daily:
+            notify(None, "차트 보기", f"'{display_name(self.data)}' 일봉 데이터를 불러오지 못했습니다.")
+            return
+        if self._pin is not None:
+            self._pin.pin(self)
+        else:
+            self.show_chart_popup(pinned=True)
+
     def refresh_name(self):
         """미국 종목 이름 표시 방식(풀네임/티커)이 바뀐 뒤 이름 라벨을 다시 채운다."""
         self.name_lbl.setText(display_name(self.data))
@@ -483,12 +516,15 @@ class StockRow(QWidget):
             self.usd_krw_rate,
         )
         buy_label = "💧   물타기" if metrics["profit_rate"] < 0 else "🔥   불타기"
+        chart_act = menu.addAction("📈   차트 보기")
         buy_act  = menu.addAction(buy_label)
         edit_act = menu.addAction("✏️   수정")
         memo_act = menu.addAction("📝   메모")
         del_act  = menu.addAction("🗑️   삭제")
         action = menu.exec(event.globalPos())
-        if action == buy_act:
+        if action == chart_act:
+            self.open_chart()
+        elif action == buy_act:
             self.buy_requested.emit(self.uid)
         elif action == edit_act:
             self.edit_requested.emit(self.uid)
@@ -653,7 +689,7 @@ class PortfolioSummary(QWidget):
 
 
 # ─── 관심종목 행 ─────────────────────────────────────────────────────────────
-class WatchRow(QWidget):
+class WatchRow(DailyChartPopupHost, QWidget):
     """관심종목 한 행 — 일봉 기준 간소 표시 (손익/평단가/수량 없음).
 
     종목명 + 현재가 + 전일대비% + 미니 일봉 스파크라인만 보여준다. 보유 행
@@ -664,11 +700,10 @@ class WatchRow(QWidget):
 
     COMPACT_H = 52
     POPUP_SCALE = 6.0            # hover 확대 팝업 배율 (sparkline 크기 기준)
-    POPUP_BASE_MONTHS = 3        # 기준 기간(이 기간에서 팝업 가로폭 = sparkline*POPUP_SCALE)
-    TRADING_DAYS_PER_MONTH = 21  # 1개월 ≈ 21 거래일 (표시 캔들 수 환산)
     MINI_CANDLES = 30            # 행에 박힌 미니 차트에 표시할 일봉 수
-    POPUP_WEEK_BARS  = 40        # 확대 팝업 주봉 표시 개수(고정)
-    POPUP_MONTH_BARS = 24        # 확대 팝업 월봉 표시 개수(고정)
+    # 확대 팝업 크기 — 행의 미니 차트(기본 크기) × 배율. 보유 행 '차트 보기'도 같은 크기.
+    POPUP_W = round(SparklineWidget.W * POPUP_SCALE)
+    POPUP_H = round(SparklineWidget.H * POPUP_SCALE)
 
     def __init__(self, watch_data: dict, parent=None, ma_settings: dict | None = None,
                  pin_controller=None):
@@ -676,14 +711,7 @@ class WatchRow(QWidget):
         self.data = watch_data
         self.current_price: float = 0
         self._prev_close: float = 0.0
-        self._chart_popup: ChartPopup | None = None
-        self._pin = pin_controller   # 확대 팝업 고정/hover 조율자 (공유, 매니저가 주입)
-        self._raw_daily: list[dict] = []      # 집계 전 일봉 — 팝업에서 봉주기를 바꿀 때 다시 집계
-        self._popup_unit: str | None = None   # 고정 팝업에서 D/W/M 로 임시 변경한 주기 (None=기본)
-        # 확대 팝업 이동평균선 표시 설정 — 매니저가 넘긴 공유 dict 참조(제자리 갱신).
-        self._ma_settings = ma_settings if ma_settings is not None else {
-            "ma5": True, "ma20": True, "ma60": True,
-        }
+        self._init_chart_popup_host(ma_settings, pin_controller)
         self.setFixedHeight(self.COMPACT_H)
         self._build_ui()
         # 일봉 차트 위 hover → 확대 팝업 (이벤트 필터로 Enter/Leave 감지)
@@ -715,92 +743,17 @@ class WatchRow(QWidget):
         if menu.exec(event.globalPos()) == manage_act:
             QTimer.singleShot(0, self.manage_requested.emit)
 
-    def _active_ma_periods(self) -> tuple:
-        """관리창 체크 상태에 따라 표시할 이동평균 기간들 (예: (5, 20, 60))."""
-        s = self._ma_settings or {}
-        return tuple(p for p, key in ((5, "ma5"), (20, "ma20"), (60, "ma60")) if s.get(key, True))
+    # ── 확대 팝업 훅 (DailyChartPopupHost) ─────────────────────────────────
+    def _popup_chart_size(self) -> tuple[int, int]:
+        return self.POPUP_W, self.POPUP_H
 
-    def _popup_months(self) -> int:
-        """일봉 확대 차트 조회 기간(3개월~5년). 관리창 설정(공유 dict)을 따른다."""
-        s = self._ma_settings or {}
-        return max(3, min(60, int(s.get("popup_months", self.POPUP_BASE_MONTHS) or self.POPUP_BASE_MONTHS)))
+    def _popup_anchor(self):
+        return self.sparkline
 
-    def _candle_unit(self) -> str:
-        """봉주기 설정(day/week/month). 잘못된 값이면 day."""
-        u = (self._ma_settings or {}).get("candle_unit", "day")
-        return u if u in ("day", "week", "month") else "day"
-
-    def show_chart_popup(self, pinned: bool = False):
-        # 새로 열리거나 고정/hover 가 바뀔 때마다 기본 주기에서 시작한다
-        self._popup_unit = None
-        self._render_chart_popup(pinned)
-
-    def _on_popup_unit_cycle(self):
-        """고정 팝업의 D/W/M 라벨 클릭 → 다음 주기로 다시 그린다 (이 팝업에만 임시 적용).
-        show_with → set_candles 가 줌·스크롤도 기본으로 되돌린다."""
-        cur = self._popup_unit or self._candle_unit()
-        self._popup_unit = {"day": "week", "week": "month", "month": "day"}[cur]
-        self._render_chart_popup(pinned=True)
-
-    def _render_chart_popup(self, pinned: bool):
+    def _popup_fallback_candles(self) -> list:
         if self.sparkline.mode != "candle":
-            return
-        unit = self._popup_unit or self._candle_unit()
-        # 보관해 둔 일봉을 해당 주기로 집계 — 새 네트워크 호출은 하지 않는다
-        if self._raw_daily:
-            candles = aggregate_candles(self._raw_daily, unit)
-        else:
-            candles = getattr(self.sparkline, "candles", None)
-        if not candles:
-            return
-        # 팝업 폭은 고정. 처음 보이는 봉 수(뷰포트) 밖의 구간은 드래그/휠로 스크롤·줌한다.
-        if unit == "day":
-            # 일봉: 뷰포트 3개월 + 관리창 '기간'(3개월~5년)까지 스크롤.
-            months = self._popup_months()                                   # 3~60
-            display_count = self.POPUP_BASE_MONTHS * self.TRADING_DAYS_PER_MONTH   # 3개월 뷰포트
-            chart_w = round(self.sparkline.width() * self.POPUP_SCALE)       # 3개월 고정폭
-            scroll_limit = max(0, months * self.TRADING_DAYS_PER_MONTH - display_count)
-        else:
-            # 주/월봉: 고정 개수 뷰포트 + 받아 둔 이력(5년) 전체를 스크롤.
-            display_count = self.POPUP_WEEK_BARS if unit == "week" else self.POPUP_MONTH_BARS
-            chart_w = round(self.sparkline.width() * self.POPUP_SCALE)
-            scroll_limit = max(0, len(candles) - display_count)
-        chart_h = round(self.sparkline.height() * self.POPUP_SCALE)
-        # 폭이 다르거나 고정/hover 모드(입력 수신 여부)가 바뀌면 새로 만든다.
-        if (self._chart_popup is None or self._chart_popup.chart.W != chart_w
-                or self._chart_popup.interactive != pinned):
-            if self._chart_popup is not None:
-                self._chart_popup.hide()
-                self._chart_popup.deleteLater()
-            self._chart_popup = ChartPopup(chart_w, chart_h, parent=self, interactive=pinned)
-            if pinned:
-                self._chart_popup.close_requested.connect(self._on_popup_close)
-                self._chart_popup.unit_cycle_requested.connect(self._on_popup_unit_cycle)
-        s = self._ma_settings or {}
-        # '종목명표시'가 켜져 있으면 확대 차트 배경에 깔 종목명을 넘긴다(꺼져 있으면 빈 값).
-        show_name = bool(s.get("show_name", True))
-        name = display_name(self.data) if show_name else ""
-        self._chart_popup.show_with(
-            candles, self.sparkline.mapToGlobal(QPoint(0, 0)), self.sparkline.size(),
-            ma_periods=self._active_ma_periods(),
-            display_count=display_count,
-            name=name,
-            show_date_axis=bool(s.get("axis_date", False)),
-            show_price_axis=bool(s.get("axis_price", False)),
-            show_volume=bool(s.get("show_volume", False)),
-            candle_unit=unit,
-            scroll_limit=scroll_limit,
-        )
-
-    def hide_chart_popup(self):
-        self._popup_unit = None   # 닫히면 임시 주기 해제 — 다시 열면 기본 주기
-        if self._chart_popup is not None:
-            self._chart_popup.hide()
-
-    def _on_popup_close(self):
-        # 고정 팝업 ✕ 클릭 → 컨트롤러에 해제 요청 (→ hover 재개)
-        if self._pin is not None:
-            self._pin.on_close(self)
+            return []
+        return getattr(self.sparkline, "candles", None) or []
 
     def _build_ui(self):
         self.setStyleSheet(f"""
@@ -1787,6 +1740,7 @@ class Popover(QWidget):
         show_badge = self._account_bar_shown() and self._account_filter == ACCOUNT_FILTER_ALL
         for s in visible_stocks:
             row = StockRow(s)
+            row.set_chart_context(self._watch_ma, self._watch_pin_controller)
             if show_badge:
                 row.set_account_badge(self._account_of(s))
             row.assets_hidden = self._assets_hidden
