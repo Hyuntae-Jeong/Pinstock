@@ -1359,6 +1359,8 @@ class ManageStocksDialog(FramelessDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setShowGrid(False)
+        # 줄바꿈이 켜져 있으면 한 줄짜리 행에서 띄어쓰기 뒤가 통째로 사라진다 ('1Q ...')
+        self.table.setWordWrap(False)
         self.table.setAlternatingRowColors(False)
 
         # 드래그로 행 순서 변경
@@ -1464,6 +1466,7 @@ class ManageStocksDialog(FramelessDialog):
         btns.rejected.connect(self.reject)
         root.addWidget(btns)
 
+        self._fit_width_to_contents()
         self._rebuild_table()
 
     def _make_filter_btn(self, text: str, market: str) -> QPushButton:
@@ -1583,6 +1586,36 @@ class ManageStocksDialog(FramelessDialog):
 
         if select_row is not None and select_row in self._row_stock_indexes:
             self.table.selectRow(self._row_stock_indexes.index(select_row))
+
+    def _fit_width_to_contents(self):
+        """가장 긴 종목명까지 다 보이도록 창을 넓힌다 (줄이지는 않고, 화면 폭은 넘지 않는다).
+
+        필터를 바꿀 때마다 창이 커지지 않도록 필터와 상관없이 전체 종목으로 잰다.
+        표를 전체 목록으로 채워 두고 끝나므로 호출한 쪽이 _rebuild_table 로 다시 그려야 한다."""
+        saved = self._market_filter, self._account_filter
+        self._market_filter, self._account_filter = "ALL", ACCOUNT_FILTER_ALL
+        try:
+            self._rebuild_table()
+        finally:
+            self._market_filter, self._account_filter = saved
+
+        hdr = self.table.horizontalHeader()
+        fixed = (self.COL_CHECK, self.COL_ACCOUNT, self.COL_SHOW)
+        need = sum(
+            self.table.columnWidth(col) if col in fixed
+            else max(self.table.sizeHintForColumn(col), hdr.sectionSizeHint(col))
+            for col in range(self.table.columnCount())
+            if not self.table.isColumnHidden(col)
+        )
+        margins = self.card.layout().contentsMargins()
+        need += margins.left() + margins.right() + 2 * self.table.frameWidth()
+        need += self.table.verticalScrollBar().sizeHint().width()
+        need += 24   # 정렬 화살표가 붙어 헤더가 넓어질 때의 여유
+        screen = self.screen()
+        if screen is not None:
+            need = min(need, screen.availableGeometry().width() - 40)
+        if need > self.width():
+            self.resize(need, self.height())
 
     @staticmethod
     def _centered(widget: QWidget) -> QWidget:
@@ -2021,6 +2054,7 @@ class ManageStocksDialog(FramelessDialog):
         self._stocks.append(d)
         # 현재가도 캐시해 두면 평가손익이 즉시 계산됨
         self._current_prices[code] = float(result["price"])
+        self._fit_width_to_contents()   # 새 종목명이 더 길면 창을 넓힌다
         self._rebuild_table(select_row=len(self._stocks) - 1)
 
     def _edit_selected(self):
