@@ -1841,6 +1841,7 @@ class Popover(QWidget):
 
     def update_stock_daily(self, code: str, candles: list):
         self._daily_cache[code] = candles
+        self._minute_cache.pop(code, None)   # 행을 다시 만들 때 지난 분봉이 우선되지 않게
         for row in self._rows_by_code.get(code, ()):
             row.apply_daily(candles)
 

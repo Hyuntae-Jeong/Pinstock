@@ -1,7 +1,7 @@
 """주식 시세/차트 API 호출."""
 
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import time
 from urllib.parse import quote
 
@@ -23,6 +23,14 @@ def _to_float(value, default: float = 0.0) -> float:
         return float(str(value).replace(",", ""))
     except (TypeError, ValueError):
         return default
+
+
+_KST = timezone(timedelta(hours=9))
+
+
+def _today_kst() -> str:
+    """한국 시간 기준 오늘 날짜 'YYYYMMDD' (PC 시간대와 무관)."""
+    return datetime.now(_KST).strftime("%Y%m%d")
 
 
 def _epoch_to_date(ts) -> str:
@@ -257,13 +265,17 @@ def search_korean_stocks(query: str, limit: int = 10) -> list[dict]:
 # ─── 네이버 금융 분봉 차트 API ───────────────────────────────────────────────
 def fetch_minute_chart(code: str) -> dict | None:
     """네이버 금융 분봉 API로 당일 1분봉 시계열 조회.
+    휴장일·개장 전에는 API 가 직전 거래일 분봉을 주므로 오늘 날짜 분봉만 쓴다.
+    오늘 분봉이 없으면 None → 호출부가 일봉 캔들로 폴백한다.
     반환: {'prices': [float, ...], 'open': float} or None"""
     url = f"https://api.stock.naver.com/chart/domestic/item/{code}/minute"
     try:
         r = _SESSION.get(url, timeout=3)
         if r.status_code != 200:
             return None
-        data = r.json()
+        today = _today_kst()
+        data = [d for d in (r.json() or [])
+                if str(d.get("localDateTime") or "").startswith(today)]
         if not data:
             return None
         return {
@@ -278,7 +290,7 @@ def fetch_minute_chart(code: str) -> dict | None:
 # ─── 네이버 금융 일봉 차트 API (장 외 시간 폴백용) ──────────────────────────
 def fetch_daily_chart(code: str, days: int = 45, max_candles: int = 30) -> dict | None:
     """최근 N 캘린더일 일봉 OHLC 시계열 조회.
-    분봉이 비어있는 장 외 시간/주말/공휴일에 캔들 차트로 표시할 용도.
+    오늘 분봉이 없는 개장 전/주말/공휴일에 캔들 차트로 표시할 용도.
     반환: {'candles': [{'open','high','low','close','volume'}, ...]} or None"""
     end = datetime.now()
     start = end - timedelta(days=days)
